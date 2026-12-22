@@ -1,0 +1,20 @@
+{
+	"schemaVersion": 1,
+	"id": "blockium-cosmetics",
+	"version": "${version}",
+	"name": "Blockium Cosmetics",
+	"description": "Shows the skin, cape and wings chosen in the Blockium launcher inside Minecraft, including singleplayer.",
+	"authors": [
+		"Blockium"
+	],
+	"license": "MIT",
+	"environment": "client",
+	"mixins": [
+		"blockium.mixins.json"
+	],
+	"depends": {
+		"fabricloader": ">=0.16.0",
+		"minecraft": "1.21.8",
+		"java": ">=21"
+	}
+}

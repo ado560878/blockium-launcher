@@ -1,0 +1,1882 @@
+<script setup>
+import { ModrinthApiError } from '@modrinth/api-client'
+import { RefreshCwIcon } from '@modrinth/assets'
+import {
+	AccountSwitchOverlay,
+	Admonition,
+	ContentInstallModal,
+	ContentUpdaterModal,
+	createServerInviteHandoff,
+	createServerOnboardingFlow,
+	CreationFlowModal,
+	defineMessages,
+	I18nDebugPanel,
+	LoadingBar,
+	NotificationPanel,
+	PopupNotificationPanel,
+	provideFileDownload,
+	provideIconCache,
+	provideLoadingState,
+	provideModalBehavior,
+	provideModrinthClient,
+	provideNotificationManager,
+	providePageContext,
+	providePopupNotificationManager,
+	provideServerInviteHandoff,
+	provideServerOnboardingFlow,
+	ServerOnboardingModal,
+	TooltipDirective,
+	useDebugLogger,
+	useFormatBytes,
+	useVIntl,
+} from '@modrinth/ui'
+import { useQueries, useQuery, useQueryClient } from '@tanstack/vue-query'
+import { convertFileSrc, invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
+import { openUrl } from '@tauri-apps/plugin-opener'
+import { type } from '@tauri-apps/plugin-os'
+import { saveWindowState, StateFlags } from '@tauri-apps/plugin-window-state'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { RouterView, useRoute, useRouter } from 'vue-router'
+
+import { useCosmeticLookSync } from '@/app/runtime/use-cosmetic-look-sync'
+import { useRouteLoading } from '@/app/runtime/use-route-loading'
+import { useSharedInstanceLockSync } from '@/app/runtime/use-shared-instance-lock-sync'
+import AppSidebar from '@/app/shell/sidebar/index.vue'
+import AppTitleBar from '@/app/shell/title-bar/index.vue'
+import BlockiumAccountGate from '@/components/BlockiumAccountGate.vue'
+import BlockiumAccountInfoModal from '@/components/BlockiumAccountInfoModal.vue'
+import { trackExternalFileDownload } from '@/components/ui/download-manager/external-file-downloads'
+import ErrorModal from '@/components/ui/ErrorModal.vue'
+import AddServerToInstanceModal from '@/components/ui/install_flow/AddServerToInstanceModal.vue'
+import UnknownPackWarningModal from '@/components/ui/install_flow/UnknownPackWarningModal.vue'
+import IconEditorModal from '@/components/ui/instance_settings/InstanceIconEditorModal.vue'
+import MinecraftAuthErrorModal from '@/components/ui/minecraft-auth-error-modal/MinecraftAuthErrorModal.vue'
+import MinecraftRequiredModal from '@/components/ui/minecraft-required-modal/MinecraftRequiredModal.vue'
+import InstallToPlayModal from '@/components/ui/modal/InstallToPlayModal.vue'
+import ModpackAlreadyInstalledModal from '@/components/ui/modal/ModpackAlreadyInstalledModal.vue'
+import ModrinthAccountRequiredModal from '@/components/ui/modal/ModrinthAccountRequiredModal.vue'
+import UpdateToPlayModal from '@/components/ui/modal/UpdateToPlayModal.vue'
+import SharedInstanceInviteHandler from '@/components/ui/shared-instances/shared-instance-invite-handler/index.vue'
+import SplashScreen from '@/components/ui/SplashScreen.vue'
+import { useCheckDisableMouseover } from '@/composables/macCssFix.js'
+import { useAppEvent } from '@/composables/use-app-event'
+import { useAppSettings } from '@/composables/use-app-settings.ts'
+import { useError } from '@/composables/use-error.js'
+import { useInstanceMetadataRefresh } from '@/composables/use-instance-metadata-refresh'
+import { useQuickInstanceLimit } from '@/composables/use-quick-instance-limit.ts'
+import { isDarkTheme, useTheme } from '@/composables/use-theme.ts'
+import { config } from '@/config'
+import InstanceActionModals from '@/features/instances/instance-actions/instance-action-modals.vue'
+import {
+	createInstanceLaunchState,
+	provideInstanceLaunchState,
+} from '@/features/instances/launch-state'
+import { maxMemoryQueryOptions } from '@/features/java/queries'
+import SharedInstanceLockNotice from '@/features/library/shared-instances/shared-instance-lock-notice.vue'
+import SharedInstanceModals from '@/features/library/shared-instances/shared-instance-modals.vue'
+import { provideMinecraftAccounts } from '@/features/minecraft-accounts/context'
+import AppSettingsModal from '@/features/settings/app-settings-modal/index.vue'
+import { provideSettingsActions } from '@/features/settings/settings-actions'
+import { rememberAccountAppearance } from '@/helpers/account-appearance.ts'
+import { hide_ads_window } from '@/helpers/ads.js'
+import { blockiumAccountSummary } from '@/helpers/blockium-account'
+import { check_reachable } from '@/helpers/auth.js'
+import { get_user, get_version } from '@/helpers/cache.js'
+import { gameSettingsQueryOptions } from '@/helpers/game-options'
+import { install_create_modpack_instance, install_get_modpack_preview } from '@/helpers/install'
+import {
+	can_current_user_use_shared_instances,
+	get as getInstance,
+	run,
+	set_global_synced_option,
+} from '@/helpers/instance'
+import {
+	get as getCreds,
+	getBlockiumProfile,
+	logoutBlockium,
+	removeUser,
+	signInWithBlockium,
+} from '@/helpers/mr_auth.ts'
+import { mergeUrlQuery, parseModrinthLink } from '@/helpers/project-links.ts'
+import {
+	appSettingsKeys,
+	appSettingsQueryOptions,
+	get as getSettings,
+	set as setSettings,
+} from '@/helpers/settings.ts'
+import { debugStartup, traceStartupStep } from '@/helpers/startup-debug'
+import { get_opening_command, initialize_state } from '@/helpers/state'
+import {
+	gameOptionsSyncSourcesQueryOptions,
+	globalSyncedOptionsQueryOptions,
+	initializedSyncedOptionsQueryOptions,
+	syncedOptionsKeys,
+	syncedServersQueryOptions,
+} from '@/helpers/synced-options'
+import { syncedPackQueryOptions } from '@/helpers/synced-packs'
+import { parse_modrinth_user_link } from '@/helpers/users'
+import {
+	areUpdatesEnabled,
+	enqueueUpdateForInstallation,
+	getOS,
+	getUpdateSize,
+	isDev,
+	isNetworkMetered,
+	setRestartAfterPendingUpdate,
+} from '@/helpers/utils.js'
+import { start_join_server, start_join_singleplayer_world } from '@/helpers/worlds.ts'
+import i18n, { setLocale } from '@/i18n.config'
+import {
+	instanceKeys,
+	instanceListQueryOptions,
+	screenshotKeys,
+} from '@/pages/instance/query-options'
+import { createFileDownload } from '@/platform/adapters/file-download'
+import { createIconCache } from '@/platform/adapters/icon-cache'
+import { createAppClient } from '@/platform/modrinth-client'
+import {
+	appUpdateState,
+	downloadAvailableAppUpdate,
+	getNextAppUpdatePopupTime,
+	installAvailableAppUpdate,
+	markAppUpdateActionable,
+	markAppUpdatePopupShown,
+	openAppUpdateChangelog,
+	setAppUpdateActions,
+} from '@/providers/app-update.ts'
+import { createContentInstall, provideContentInstall } from '@/providers/content-install'
+import {
+	provideAppUpdateDownloadProgress,
+	subscribeToDownloadProgress,
+} from '@/providers/download-progress.ts'
+import { createServerInstall, provideServerInstall } from '@/providers/server-install'
+import { setupProviders } from '@/providers/setup'
+import { setupAppEventsProvider } from '@/providers/setup/app-events'
+import { setupAuthProvider } from '@/providers/setup/auth'
+import { setupAppUserPreferencesProvider } from '@/providers/setup/user-preferences.ts'
+import { createBreadcrumbManager, provideBreadcrumbManager } from '@/shared/breadcrumbs'
+
+import { AppNotificationManager } from './providers/app-notifications'
+import { AppPopupNotificationManager } from './providers/app-popup-notifications'
+
+debugStartup('App setup entered')
+const appSettings = useAppSettings()
+const appTheme = useTheme()
+const quickInstances = useQuickInstanceLimit()
+const router = useRouter()
+const route = useRoute()
+const { channel: appEventChannel, events: appEvents } = setupAppEventsProvider()
+useInstanceMetadataRefresh(appEvents)
+const breadcrumbManager = createBreadcrumbManager()
+provideBreadcrumbManager(breadcrumbManager)
+
+const APP_SIDEBAR_WIDTH = 300
+const credentials = ref()
+let credentialsRefreshId = 0
+const sidebarToggled = ref(true)
+watch(
+	() => appSettings.toggleSidebar,
+	(toggleSidebar) => {
+		sidebarToggled.value = !toggleSidebar
+	},
+)
+const forceSidebar = computed(
+	() =>
+		route.path.startsWith('/browse') ||
+		route.path.startsWith('/project') ||
+		route.path.startsWith('/user'),
+)
+const sidebarVisible = computed(() => sidebarToggled.value || forceSidebar.value)
+
+const notificationManager = new AppNotificationManager()
+provideNotificationManager(notificationManager)
+const { handleError, addNotification } = notificationManager
+
+useAppEvent(
+	'warning',
+	(event) =>
+		addNotification({
+			title: formatMessage(messages.warning),
+			text: event.message,
+			type: 'warning',
+		}),
+	appEvents,
+)
+
+const popupNotificationManager = new AppPopupNotificationManager()
+providePopupNotificationManager(popupNotificationManager)
+const { addPopupNotification } = popupNotificationManager
+
+const tauriApiClient = createAppClient()
+provideModrinthClient(tauriApiClient)
+provideServerOnboardingFlow(createServerOnboardingFlow())
+provideServerInviteHandoff(createServerInviteHandoff())
+provideFileDownload(createFileDownload(tauriApiClient, trackExternalFileDownload))
+const iconCache = createIconCache()
+provideIconCache(iconCache)
+provideInstanceLaunchState(createInstanceLaunchState())
+useQuery({
+	queryKey: computed(() => instanceKeys.sharedEligibility(credentials.value?.user?.id)),
+	queryFn: can_current_user_use_shared_instances,
+	enabled: () =>
+		!!credentials.value?.session &&
+		!!credentials.value?.user?.id &&
+		!credentials.value.user_id?.startsWith('blockium:'),
+	retry: false,
+	staleTime: Infinity,
+	refetchOnMount: false,
+	refetchOnWindowFocus: false,
+	refetchOnReconnect: false,
+})
+const showAd = computed(() => false)
+const adConsentAvailable = computed(() => false)
+providePageContext({
+	hierarchicalSidebarAvailable: ref(true),
+	showAds: showAd,
+	adConsentAvailable,
+	floatingActionBarOffsets: {
+		left: ref('0rem'),
+		right: computed(() => (sidebarVisible.value ? `${APP_SIDEBAR_WIDTH}px` : '0px')),
+	},
+	featureFlags: {
+		serverRamAsBytesAlwaysOn: computed(() =>
+			appSettings.getFeatureFlag('server_ram_as_bytes_always_on'),
+		),
+	},
+	openExternalUrl: (url) => void openUrl(url),
+})
+provideModalBehavior({
+	noblur: computed(() => !appTheme.advancedRendering),
+})
+
+const creationIconEditorModal = ref(null)
+const creationGeneratedIcon = ref(null)
+const creationIconTarget = ref('creation-flow')
+
+const {
+	installationModal,
+	unknownPackWarningModal,
+	fetchExistingInstanceNames,
+	handleCreate,
+	handleBrowseModpacks,
+	searchProjects,
+	getLoaderManifest,
+	setModpackAlreadyInstalledModal,
+	handleModpackDuplicateCreateAnyway,
+	handleModpackDuplicateGoToInstance,
+	onboardingChecklist,
+	tags,
+} = setupProviders(
+	tauriApiClient,
+	notificationManager,
+	popupNotificationManager,
+	appEvents,
+	(iconPath) =>
+		creationGeneratedIcon.value?.path === iconPath ? creationGeneratedIcon.value.config : null,
+)
+
+async function randomizeCreationIcon() {
+	const generated = await creationIconEditorModal.value?.randomizeAndSave()
+	if (!generated) return null
+
+	creationGeneratedIcon.value = { path: generated.iconPath, config: generated.config }
+	return {
+		path: generated.iconPath,
+		previewUrl: convertFileSrc(generated.iconPath),
+	}
+}
+
+function customizeCreationIcon() {
+	creationIconTarget.value = 'creation-flow'
+	creationIconEditorModal.value?.show()
+}
+
+function customizeContentInstallIcon() {
+	creationIconTarget.value = 'content-install'
+	creationIconEditorModal.value?.show()
+}
+
+function onCreationIconSaved(iconPath, config) {
+	creationGeneratedIcon.value = { path: iconPath, config }
+	if (creationIconTarget.value === 'content-install') {
+		modInstallModal.value?.setIcon(iconPath, convertFileSrc(iconPath))
+		return
+	}
+
+	const context = installationModal.value?.ctx
+	if (!context) return
+
+	context.instanceIcon.value = null
+	context.instanceIconUrl.value = convertFileSrc(iconPath)
+	context.instanceIconPath.value = iconPath
+}
+
+let liveNotificationsEnabled = true
+
+const offline = ref(!navigator.onLine)
+window.addEventListener('offline', () => {
+	offline.value = true
+})
+window.addEventListener('online', () => {
+	offline.value = false
+})
+
+const os = ref('')
+const isDevEnvironment = ref(false)
+
+const stateInitialized = ref(false)
+const globalSyncedOptionsQuery = useQuery({
+	...globalSyncedOptionsQueryOptions(),
+	enabled: computed(() => stateInitialized.value),
+})
+useQueries({
+	queries: computed(() =>
+		[
+			appSettingsQueryOptions(),
+			instanceListQueryOptions(),
+			maxMemoryQueryOptions(),
+			gameSettingsQueryOptions(),
+			initializedSyncedOptionsQueryOptions(),
+			gameOptionsSyncSourcesQueryOptions(),
+			syncedServersQueryOptions(),
+			syncedPackQueryOptions('resourcepack'),
+			syncedPackQueryOptions('datapack'),
+		].map((options) => ({
+			...options,
+			enabled: stateInitialized.value && options.enabled !== false,
+		})),
+	),
+})
+
+const isMaximized = ref(false)
+const isFullscreen = ref(false)
+
+watch([os, isFullscreen], ([osName, fullscreen]) => {
+	document.documentElement.classList.toggle('mac-traffic-lights', osName === 'MacOS' && !fullscreen)
+})
+
+const authUnreachableDebug = useDebugLogger('AuthReachableChecker')
+const authServerQuery = useQuery({
+	queryKey: ['authServerReachability'],
+	queryFn: async () => {
+		await check_reachable()
+		authUnreachableDebug('Auth servers are reachable')
+		return true
+	},
+	refetchInterval: 5 * 60 * 1000, // 5 minutes
+	retry: false,
+	refetchOnWindowFocus: false,
+})
+
+const authUnreachable = computed(() => {
+	if (authServerQuery.isError.value && !authServerQuery.isLoading.value) {
+		console.warn('Failed to reach auth servers', authServerQuery.error.value)
+		return true
+	}
+	return false
+})
+
+let unlistenEditMenu
+
+function handleEditMenuAction(action) {
+	const event = new CustomEvent(`edit-menu:${action}`, { cancelable: true })
+	if (document.dispatchEvent(event)) document.execCommand(action)
+}
+
+onMounted(async () => {
+	try {
+		const listeners = await Promise.all([
+			listen('edit-menu://undo', () => handleEditMenuAction('undo')),
+			listen('edit-menu://redo', () => handleEditMenuAction('redo')),
+		])
+		unlistenEditMenu = () => listeners.forEach((unlisten) => unlisten())
+	} catch (error) {
+		handleError(error)
+	}
+
+	await useCheckDisableMouseover()
+
+	document.querySelector('body').addEventListener('click', handleClick)
+	document.querySelector('body').addEventListener('auxclick', handleAuxClick)
+	document.querySelector('body').addEventListener('contextmenu', handleContextMenu)
+
+	checkUpdates()
+})
+
+onUnmounted(async () => {
+	document.querySelector('body').removeEventListener('click', handleClick)
+	document.querySelector('body').removeEventListener('auxclick', handleAuxClick)
+	document.querySelector('body').removeEventListener('contextmenu', handleContextMenu)
+	unlistenEditMenu?.()
+	clearDelayedUpdatePopup()
+
+	await unlistenUpdateDownload?.()
+})
+
+const { formatMessage } = useVIntl()
+const formatBytes = useFormatBytes()
+
+const messages = defineMessages({
+	warning: { id: 'app.notification.warning', defaultMessage: 'Warning' },
+	updateDownloadMissingVersion: {
+		id: 'app.update.download-error.missing-version',
+		defaultMessage: 'Failed to download update: no version available',
+	},
+	updateInstalledToastTitle: {
+		id: 'app.update.complete-toast.title',
+		defaultMessage: 'Version {version} was successfully installed!',
+	},
+	updateInstalledToastText: {
+		id: 'app.update.complete-toast.text',
+		defaultMessage: 'Click here to view the changelog.',
+	},
+	authUnreachableHeader: {
+		id: 'app.auth-servers.unreachable.header',
+		defaultMessage: 'Cannot reach authentication servers',
+	},
+	authUnreachableBody: {
+		id: 'app.auth-servers.unreachable.body',
+		defaultMessage:
+			'Minecraft authentication servers may be down right now. Check your internet connection and try again later.',
+	},
+	loadingProfile: {
+		id: 'app.nav.loading-profile',
+		defaultMessage: 'Loading profile...',
+	},
+	restarting: {
+		id: 'app.restarting',
+		defaultMessage: 'Restarting...',
+	},
+	blockiumAccount: {
+		id: 'app.nav.blockium-account',
+		defaultMessage: 'Blockium account',
+	},
+	signInToBlockium: {
+		id: 'app.nav.sign-in-to-blockium',
+		defaultMessage: 'Sign in with Blockium',
+	},
+})
+
+async function setupApp() {
+	tags.initialize()
+	await traceStartupStep('Initialize onboarding checklist', () => onboardingChecklist.initialize())
+
+	const {
+		native_decorations,
+		theme,
+		locale,
+		hide_nametag_skins_page,
+		advanced_rendering,
+		toggle_sidebar,
+		sync_theme_across_devices,
+		sync_behavior_across_devices,
+		sync_features_across_devices,
+		show_files_tab_in_instances,
+		show_worlds_tab_in_instances,
+		show_screenshots_tab_in_instances,
+		show_skin_selector_in_sidebar,
+		refocus_on_game_close,
+		compact_instance_cards,
+		show_play_time,
+		warn_on_unknown_modpacks,
+		skip_non_essential_warnings,
+		show_jump_in,
+		always_show_copy_details,
+		hide_installed_modpacks,
+		advanced_filters_collapsed,
+		dismissed_photosensitivity_filter_warning,
+		friends_active_collapsed,
+		friends_online_collapsed,
+		friends_offline_collapsed,
+		friends_pending_collapsed,
+		developer_mode,
+		feature_flags,
+		pending_update_toast_for_version,
+	} = await traceStartupStep('Read startup settings', getSettings)
+
+	// Initialize locale from saved settings
+	if (locale) {
+		await traceStartupStep('Apply startup locale', () => setLocale(locale))
+	}
+
+	Object.assign(appSettings.featureFlags, feature_flags)
+	isMaximized.value = await traceStartupStep('Read window maximized state', () =>
+		getCurrentWindow().isMaximized(),
+	)
+	isFullscreen.value = await traceStartupStep('Read window fullscreen state', () =>
+		getCurrentWindow().isFullscreen(),
+	)
+	os.value = await traceStartupStep('Read operating system', getOS)
+	const dev = await traceStartupStep('Read development mode', isDev)
+	isDevEnvironment.value = dev
+	appSettings.nativeDecorations = native_decorations
+	if (os.value !== 'MacOS') {
+		await traceStartupStep('Apply window decorations', () =>
+			getCurrentWindow().setDecorations(native_decorations),
+		)
+	}
+
+	appTheme.preferred = theme
+	appTheme.advancedRendering = advanced_rendering
+	appTheme.syncAcrossDevices = sync_theme_across_devices
+	appSettings.syncBehaviorAcrossDevices = sync_behavior_across_devices
+	appSettings.syncFeaturesAcrossDevices = sync_features_across_devices
+	appSettings.hideNametagSkinsPage = hide_nametag_skins_page
+	appSettings.toggleSidebar = toggle_sidebar
+	appSettings.showFilesTabInInstances = show_files_tab_in_instances
+	appSettings.showWorldsTabInInstances = show_worlds_tab_in_instances
+	appSettings.showScreenshotsTabInInstances = show_screenshots_tab_in_instances
+	appSettings.showSkinSelectorInSidebar = show_skin_selector_in_sidebar
+	appSettings.refocusOnGameClose = refocus_on_game_close
+	appSettings.compactInstanceCards = compact_instance_cards
+	appSettings.showPlayTime = show_play_time
+	appSettings.warnOnUnknownModpacks = warn_on_unknown_modpacks
+	appSettings.skipNonEssentialWarnings = skip_non_essential_warnings
+	appSettings.showJumpIn = show_jump_in
+	appSettings.alwaysShowCopyDetails = always_show_copy_details
+	appSettings.hideInstalledModpacks = hide_installed_modpacks
+	appSettings.advancedFiltersCollapsed = advanced_filters_collapsed
+	appSettings.dismissedPhotosensitivityFilterWarning = dismissed_photosensitivity_filter_warning
+	appSettings.friendsActiveCollapsed = friends_active_collapsed
+	appSettings.friendsOnlineCollapsed = friends_online_collapsed
+	appSettings.friendsOfflineCollapsed = friends_offline_collapsed
+	appSettings.friendsPendingCollapsed = friends_pending_collapsed
+	appSettings.devMode = developer_mode
+	stateInitialized.value = true
+	debugStartup('App state initialized')
+	await traceStartupStep('Render initialized app', nextTick)
+
+	await traceStartupStep('Register window resize listener', () =>
+		getCurrentWindow().onResized(async () => {
+			isMaximized.value = await getCurrentWindow().isMaximized()
+			isFullscreen.value = await getCurrentWindow().isFullscreen()
+		}),
+	)
+
+	const osType = await traceStartupStep('Read operating system type', async () => type())
+	if (osType === 'macos') {
+		document.getElementsByTagName('html')[0].classList.add('mac')
+	} else {
+		document.getElementsByTagName('html')[0].classList.add('windows')
+	}
+
+	traceStartupStep('Read opening command', get_opening_command).then(handleCommand)
+	traceStartupStep('Refresh startup credentials', fetchCredentials)
+
+	if (pending_update_toast_for_version !== null) {
+		const settings = await traceStartupStep(
+			'Read settings to clear update notification',
+			getSettings,
+		)
+		settings.pending_update_toast_for_version = null
+		await traceStartupStep('Clear update notification', () => setSettings(settings))
+	}
+}
+
+const stateFailed = ref(false)
+const {
+	loading,
+	canNavigateBack,
+	canNavigateForward,
+	onboardingPageReady,
+	onSuspensePending,
+	onSuspenseResolve,
+} = useRouteLoading({ stateInitialized, stateFailed })
+useSharedInstanceLockSync()
+useCosmeticLookSync(() =>
+	credentials.value === undefined ? undefined : (credentials.value?.user?.id ?? null),
+)
+provideLoadingState(loading)
+
+traceStartupStep('Initialize backend state', () => initialize_state(appEventChannel))
+	.then(() => {
+		traceStartupStep('Initialize frontend state', setupApp).catch((err) => {
+			stateFailed.value = true
+			console.error(err)
+			error.showError(err, null, false, 'state_init')
+		})
+	})
+	.catch((err) => {
+		stateFailed.value = true
+		console.error('Failed to initialize app', err)
+		error.showError(err, null, false, 'state_init')
+	})
+
+const handleClose = async () => {
+	await saveWindowState(StateFlags.ALL)
+	await getCurrentWindow().close()
+}
+
+const queryClient = useQueryClient()
+
+const error = useError()
+const errorModal = ref()
+const minecraftAuthErrorModal = ref()
+const minecraftRequiredModal = ref()
+
+const contentInstall = createContentInstall({ router, handleError, appEvents })
+provideContentInstall(contentInstall)
+const {
+	instances: contentInstallInstances,
+	compatibleLoaders: contentInstallLoaders,
+	gameVersions: contentInstallGameVersions,
+	loading: contentInstallLoading,
+	defaultTab: contentInstallDefaultTab,
+	preferredLoader: contentInstallPreferredLoader,
+	preferredGameVersion: contentInstallPreferredGameVersion,
+	releaseGameVersions: contentInstallReleaseGameVersions,
+	projectInfo: contentInstallProjectInfo,
+	handleInstallToInstance,
+	handleCreateAndInstall,
+	prepareNewInstance,
+	handleNavigate: handleContentInstallNavigate,
+	handleCancel: handleContentInstallCancel,
+	setContentInstallModal,
+	setModpackAlreadyInstalledModal: setContentInstallModpackAlreadyInstalledModal,
+	handleModpackDuplicateCreateAnyway: handleContentInstallModpackDuplicateCreateAnyway,
+	handleModpackDuplicateGoToInstance: handleContentInstallModpackDuplicateGoToInstance,
+	setIncompatibilityWarningModal: setContentIncompatibilityWarningModal,
+	incompatibilityWarningVersions: contentInstallIncompatibilityWarningVersions,
+	incompatibilityWarningCurrentGameVersion: contentInstallIncompatibilityWarningCurrentGameVersion,
+	incompatibilityWarningCurrentLoader: contentInstallIncompatibilityWarningCurrentLoader,
+	incompatibilityWarningProjectType: contentInstallIncompatibilityWarningProjectType,
+	incompatibilityWarningProjectIconUrl: contentInstallIncompatibilityWarningProjectIconUrl,
+	incompatibilityWarningProjectName: contentInstallIncompatibilityWarningProjectName,
+	incompatibilityWarningMessage: contentInstallIncompatibilityWarningMessage,
+	incompatibilityWarningInstalling: contentInstallIncompatibilityWarningInstalling,
+	handleIncompatibilityWarningInstall: handleContentInstallIncompatibilityWarningInstall,
+	handleIncompatibilityWarningCancel: handleContentInstallIncompatibilityWarningCancel,
+} = contentInstall
+
+async function prepareCreationProjectInstall(projectId, projectType) {
+	if (projectType === 'modpack') {
+		await contentInstall.install(
+			projectId,
+			null,
+			null,
+			'CreationModalProject',
+			undefined,
+			(instanceId) => void router.push(`/instance/${encodeURIComponent(instanceId)}`),
+		)
+		return null
+	}
+
+	await prepareNewInstance(projectId)
+	const info = contentInstallProjectInfo.value
+	if (!info) throw new Error(`Project information is unavailable: '${projectId}'`)
+
+	return {
+		projectId,
+		title: info.title,
+		iconUrl: info.iconUrl,
+		link: info.link,
+		owner: info.owner,
+		compatibleLoaders: [...contentInstallLoaders.value],
+		gameVersions: [...contentInstallGameVersions.value],
+		releaseGameVersions: new Set(contentInstallReleaseGameVersions.value),
+	}
+}
+
+const serverInstall = createServerInstall({
+	router,
+	handleError,
+	popupNotificationManager,
+	appEvents,
+})
+provideServerInstall(serverInstall)
+const {
+	setInstallToPlayModal: setServerInstallToPlayModal,
+	setUpdateToPlayModal: setServerUpdateToPlayModal,
+	setAddServerToInstanceModal: setServerAddServerToInstanceModal,
+	playServerProject,
+} = serverInstall
+
+const modInstallModal = ref()
+const modpackAlreadyInstalledModal = ref()
+const contentInstallModpackAlreadyInstalledModal = ref()
+const addServerToInstanceModal = ref()
+const incompatibilityWarningModal = ref()
+const installToPlayModal = ref()
+const sharedInstanceInviteHandler = ref()
+const sharedInstanceLockNotice = ref()
+const updateToPlayModal = ref()
+
+const modrinthLoginModal = ref()
+const appSettingsModal = ref()
+
+const settingsActions = provideSettingsActions({
+	openSettings: () => appSettingsModal.value?.show(),
+	openProfile: () => appSettingsModal.value?.showProfile(),
+	openFeatureFlags: () => appSettingsModal.value?.showFeatureFlags(),
+	openSyncedOptions: () => appSettingsModal.value?.showSyncedOptions(),
+	openInstanceDefaults: (tab) => appSettingsModal.value?.showInstanceDefaults(tab),
+})
+
+watch(incompatibilityWarningModal, (modal) => {
+	if (modal) {
+		setContentIncompatibilityWarningModal(modal)
+	}
+})
+
+const authProvider = setupAuthProvider(credentials, async () => {
+	await signIn()
+})
+
+const userPreferences = setupAppUserPreferencesProvider(authProvider, notificationManager)
+let userPreferencesSync = Promise.resolve()
+
+watch(
+	[userPreferences.preferences, stateInitialized],
+	([preferences, initialized]) => {
+		if (!preferences || !initialized) return
+
+		userPreferencesSync = userPreferencesSync
+			.then(async () => {
+				const settings = await getSettings()
+				const selectedTheme = preferences.appearance.auto ? 'system' : preferences.appearance.theme
+				const userId = credentials.value?.user_id ?? credentials.value?.user?.id
+				if (userId) {
+					rememberAccountAppearance(userId, preferences.appearance)
+				}
+				if (appTheme.syncAcrossDevices && isDarkTheme(preferences.appearance.theme)) {
+					appTheme.preferredDark = preferences.appearance.theme
+				}
+				const locale = preferences.localization.locale
+				const behavior = preferences.behavior
+				let settingsChanged = false
+
+				if (appTheme.syncAcrossDevices && appTheme.preferred !== selectedTheme) {
+					appTheme.preferred = selectedTheme
+				}
+				if (i18n.global.locale.value !== locale) {
+					await setLocale(locale)
+				}
+
+				if (appTheme.syncAcrossDevices && settings.theme !== selectedTheme) {
+					settings.theme = selectedTheme
+					settingsChanged = true
+				}
+				if (settings.locale !== locale) {
+					settings.locale = locale
+					settingsChanged = true
+				}
+
+				if (behavior && appSettings.syncBehaviorAcrossDevices) {
+					const behaviorSettings = {
+						refocus_on_game_close: 'refocusOnGameClose',
+						compact_instance_cards: 'compactInstanceCards',
+						show_play_time: 'showPlayTime',
+						warn_on_unknown_modpacks: 'warnOnUnknownModpacks',
+						skip_non_essential_warnings: 'skipNonEssentialWarnings',
+					}
+					for (const [key, stateKey] of Object.entries(behaviorSettings)) {
+						const value = behavior[key] ?? settings[key]
+						appSettings[stateKey] = value
+						if (settings[key] !== value) {
+							settings[key] = value
+							settingsChanged = true
+						}
+					}
+
+					appSettings.toggleSidebar = behavior.hide_right_sidebar
+					appSettings.hideNametagSkinsPage = behavior.hide_nametag
+
+					if (settings.hide_on_process_start !== behavior.minimize_app) {
+						settings.hide_on_process_start = behavior.minimize_app
+						settingsChanged = true
+					}
+					if (settings.toggle_sidebar !== behavior.hide_right_sidebar) {
+						settings.toggle_sidebar = behavior.hide_right_sidebar
+						settingsChanged = true
+					}
+					if (settings.hide_nametag_skins_page !== behavior.hide_nametag) {
+						settings.hide_nametag_skins_page = behavior.hide_nametag
+						settingsChanged = true
+					}
+				}
+
+				if (behavior && appSettings.syncFeaturesAcrossDevices) {
+					const featureSettings = {
+						show_jump_in: 'showJumpIn',
+						show_files_tab_in_instances: 'showFilesTabInInstances',
+						show_worlds_tab_in_instances: 'showWorldsTabInInstances',
+						show_screenshots_tab_in_instances: 'showScreenshotsTabInInstances',
+						show_skin_selector_in_sidebar: 'showSkinSelectorInSidebar',
+					}
+					for (const [key, stateKey] of Object.entries(featureSettings)) {
+						const value = behavior[key] ?? settings[key]
+						appSettings[stateKey] = value
+						if (settings[key] !== value) {
+							settings[key] = value
+							settingsChanged = true
+						}
+					}
+					if (typeof behavior.quick_instance_count === 'number') {
+						quickInstances.setLimit(behavior.quick_instance_count)
+					}
+
+					const showAllScreenshots = behavior.show_all_screenshots
+					if (typeof showAllScreenshots === 'boolean') {
+						const globalSyncedOptions =
+							globalSyncedOptionsQuery.data.value ??
+							(await queryClient.fetchQuery(globalSyncedOptionsQueryOptions()))
+						if (globalSyncedOptions.screenshots !== showAllScreenshots) {
+							const updatedGlobalSyncedOptions = await set_global_synced_option(
+								'screenshots',
+								showAllScreenshots,
+							)
+							queryClient.setQueryData(syncedOptionsKeys.global, updatedGlobalSyncedOptions)
+							await queryClient.invalidateQueries({ queryKey: screenshotKeys.all })
+						}
+					}
+				}
+
+				if (settingsChanged) {
+					await setSettings(settings)
+					queryClient.setQueryData(appSettingsKeys.all, settings)
+				}
+			})
+			.catch(handleError)
+	},
+	{ immediate: true },
+)
+
+async function validateSession(sessionToken) {
+	try {
+		const response = await tauriFetch(`${config.labrinthBaseUrl}/v2/user`, {
+			method: 'GET',
+			headers: { Authorization: sessionToken },
+		})
+		if (response.status === 401) return false
+		return true
+	} catch {
+		return true
+	}
+}
+
+function isBlockiumAccount(userId) {
+	return userId.startsWith('blockium:')
+}
+
+async function fetchCredentials() {
+	const hadSession = !!credentials.value?.session
+	const refreshId = ++credentialsRefreshId
+	credentials.value = undefined
+
+	const creds = await traceStartupStep('Read stored credentials', getCreds).catch(handleError)
+	if (refreshId !== credentialsRefreshId) return
+	if (!creds && hadSession) clearLiveNotifications()
+
+	if (creds && creds.user_id) {
+		if (isBlockiumAccount(creds.user_id)) {
+			// Website accounts are validated against the Blockium site by the
+			// backend, which also drops the account when the session is gone.
+			const profile = await traceStartupStep('Fetch Blockium profile', () =>
+				getBlockiumProfile(),
+			).catch(handleError)
+			if (refreshId !== credentialsRefreshId) return
+
+			if (!profile) {
+				clearLiveNotifications()
+				await removeUser(creds.user_id, true).catch(handleError)
+				if (refreshId !== credentialsRefreshId) return
+
+				credentials.value = null
+				liveNotificationsEnabled = false
+				return
+			}
+
+			creds.user = profile
+			credentials.value = creds
+			liveNotificationsEnabled = false
+			return
+		}
+
+		if (
+			creds.session &&
+			!(await traceStartupStep('Validate stored session', () => validateSession(creds.session)))
+		) {
+			if (refreshId !== credentialsRefreshId) return
+
+			clearLiveNotifications()
+			await removeUser(creds.user_id, true).catch(handleError)
+			if (refreshId !== credentialsRefreshId) return
+
+			credentials.value = null
+			liveNotificationsEnabled = false
+			return
+		}
+		creds.user = await traceStartupStep('Fetch signed-in user', () =>
+			get_user(creds.user_id, 'bypass'),
+		).catch(handleError)
+		if (refreshId !== credentialsRefreshId) return
+	}
+	credentials.value = creds ?? null
+	liveNotificationsEnabled = !!creds?.session
+}
+
+async function signIn() {
+	try {
+		const creds = await signInWithBlockium()
+		if (!creds) return
+		await fetchCredentials()
+	} catch (error) {
+		handleError(error)
+	}
+}
+
+function requestModrinthAuth() {
+	return signIn().then(() => false)
+}
+
+const profileButtonTooltip = computed(() => {
+	if (credentials.value === undefined) return formatMessage(messages.loadingProfile)
+	if (credentials.value?.user) return formatMessage(messages.blockiumAccount)
+	return formatMessage(messages.signInToBlockium)
+})
+
+const accountState = computed(() => {
+	if (credentials.value === undefined) return 'checking'
+	return credentials.value?.user ? 'signed-in' : 'signed-out'
+})
+
+/** Display snapshot of the signed-in Blockium account for the title bar menu. */
+const blockiumAccount = computed(() => {
+	const current = credentials.value
+	if (!current?.user || !isBlockiumAccount(current.user_id ?? '')) return null
+	return blockiumAccountSummary(current.user)
+})
+const accountInfoOpen = ref(false)
+
+/**
+ * Account screen: shown once the stored session has been checked and no account
+ * is signed in. Accounts are created on the site; it stays visible until the
+ * player signs in, and comes back when the session is revoked from the site.
+ */
+const showAccountGate = computed(
+	() =>
+		!!stateInitialized.value &&
+		credentials.value !== undefined &&
+		!credentials.value?.user,
+)
+
+async function onAccountGateAuthenticated() {
+	await fetchCredentials()
+}
+
+/**
+ * The site can grant or revoke VIP while the launcher is already open, so the
+ * Blockium profile is re-read periodically and whenever the window regains
+ * focus. A failed request keeps the current state; a rejected session clears
+ * the signed-in account.
+ */
+const BLOCKIUM_PROFILE_REFRESH_MS = 45_000
+let blockiumProfileTimer = null
+let blockiumProfileRefreshInFlight = false
+
+async function refreshBlockiumProfile() {
+	if (blockiumProfileRefreshInFlight) return
+	const current = credentials.value
+	if (!current?.user || !isBlockiumAccount(current.user_id ?? '')) return
+
+	blockiumProfileRefreshInFlight = true
+	try {
+		const profile = await getBlockiumProfile().catch(() => undefined)
+		if (profile === undefined) return
+
+		const latest = credentials.value
+		if (!latest?.user || latest.user_id !== current.user_id) return
+
+		if (!profile) {
+			clearLiveNotifications()
+			await removeUser(current.user_id, true).catch(handleError)
+			if (credentials.value?.user_id === current.user_id) {
+				credentials.value = null
+				liveNotificationsEnabled = false
+			}
+			return
+		}
+
+		if (JSON.stringify(latest.user) !== JSON.stringify(profile)) {
+			credentials.value = { ...latest, user: profile }
+		}
+	} finally {
+		blockiumProfileRefreshInFlight = false
+	}
+}
+
+function handleBlockiumVisibilityChange() {
+	if (!document.hidden) void refreshBlockiumProfile()
+}
+
+onMounted(() => {
+	blockiumProfileTimer = window.setInterval(() => {
+		void refreshBlockiumProfile()
+	}, BLOCKIUM_PROFILE_REFRESH_MS)
+	window.addEventListener('focus', refreshBlockiumProfile)
+	document.addEventListener('visibilitychange', handleBlockiumVisibilityChange)
+})
+
+onUnmounted(() => {
+	if (blockiumProfileTimer !== null) window.clearInterval(blockiumProfileTimer)
+	blockiumProfileTimer = null
+	window.removeEventListener('focus', refreshBlockiumProfile)
+	document.removeEventListener('visibilitychange', handleBlockiumVisibilityChange)
+})
+
+function openAccountMenu() {
+	if (credentials.value?.user) {
+		accountInfoOpen.value = true
+		return
+	}
+	void signIn()
+}
+
+function openBlockiumSite() {
+	void openUrl(config.siteUrl)
+}
+
+/**
+ * "Hesaptan Çıkış Yap": revokes the site session and clears the stored account
+ * so the first-open sign-in screen comes back. Instances and settings stay.
+ */
+const signingOut = ref(false)
+async function signOutBlockium() {
+	if (signingOut.value) return
+	signingOut.value = true
+	accountInfoOpen.value = false
+	try {
+		await logoutBlockium()
+	} catch (error) {
+		// The launcher credentials are cleared even if the site was unreachable.
+		const current = credentials.value
+		if (current?.user_id) await removeUser(current.user_id, false).catch(handleError)
+	}
+	try {
+		await fetchCredentials()
+	} finally {
+		signingOut.value = false
+	}
+}
+
+watch(showAccountGate, (shown) => {
+	if (shown) accountInfoOpen.value = false
+})
+
+const isSwitchingAccount = ref(false)
+
+watch(
+	stateInitialized,
+	async (ready) => {
+		if (!ready) return
+		await hide_ads_window(true).catch(() => {})
+	},
+	{ immediate: true },
+)
+
+onMounted(() => {
+	invoke('show_window')
+
+	error.setErrorModal(errorModal.value)
+	error.setMinecraftAuthErrorModal(minecraftAuthErrorModal.value)
+	error.setMinecraftRequiredModal(minecraftRequiredModal.value)
+
+	setContentIncompatibilityWarningModal(incompatibilityWarningModal.value)
+	setContentInstallModal(modInstallModal.value)
+	setContentInstallModpackAlreadyInstalledModal(contentInstallModpackAlreadyInstalledModal.value)
+	setModpackAlreadyInstalledModal(modpackAlreadyInstalledModal.value)
+	setServerAddServerToInstanceModal(addServerToInstanceModal.value)
+	setServerInstallToPlayModal(installToPlayModal.value)
+	setServerUpdateToPlayModal(updateToPlayModal.value)
+})
+
+const sidebar = ref(null)
+provideMinecraftAccounts(computed(() => sidebar.value?.minecraftAccounts ?? null))
+
+useAppEvent('command', handleCommand, appEvents)
+useAppEvent('notification', handleLiveNotification, appEvents)
+
+async function handleLiveNotification(notification) {
+	if (!liveNotificationsEnabled || !notification?.body || notification.read) return
+	if (await sharedInstanceInviteHandler.value?.handleNotification(notification)) return
+	if (await sharedInstanceLockNotice.value?.handleNotification(notification)) return
+}
+
+function clearLiveNotifications() {
+	liveNotificationsEnabled = false
+	sharedInstanceInviteHandler.value?.clearNotifications()
+	sharedInstanceLockNotice.value?.clearNotifications()
+}
+
+async function handleCommand(e) {
+	if (!e) return
+
+	if (e.event === 'RunMRPack') {
+		// RunMRPack should directly install a local mrpack given a path
+		if (e.path.endsWith('.mrpack')) {
+			const location = { type: 'fromFile', path: e.path }
+			const preview = await install_get_modpack_preview(location).catch(handleError)
+			if (preview?.unknownFile || preview?.externalFilesInModpack.length > 0) {
+				const splitPath = e.path.split(/[\\/]/)
+				const fileName = splitPath ? splitPath[splitPath.length - 1] : e.path
+				unknownPackWarningModal.value?.show(
+					() => install_create_modpack_instance(location),
+					fileName,
+					preview.externalFilesInModpack,
+				)
+			} else {
+				await install_create_modpack_instance(location).catch(handleError)
+			}
+		}
+	} else if (e.event === 'LaunchInstance') {
+		const instance = await getInstance(e.id).catch(handleError)
+		if (!instance || instance.launch_blocked) return
+
+		if (e.server) {
+			await start_join_server(e.id, e.server).catch(handleError)
+		} else if (e.singleplayer_world) {
+			await start_join_singleplayer_world(e.id, e.singleplayer_world).catch(handleError)
+		} else {
+			await run(e.id).catch(handleError)
+		}
+	} else if (e.event === 'InstallSharedInstanceInvite') {
+		await sharedInstanceInviteHandler.value?.installFromInviteId(e.invite_id)
+	} else if (e.event === 'InstallServer') {
+		await router.push(`/project/${e.id}`)
+		await playServerProject(e.id).catch(handleError)
+	} else if (e.event === 'InstallVersion') {
+		const version = await get_version(e.id, 'must_revalidate').catch(handleError)
+		if (version) {
+			await contentInstall
+				.install(version.project_id, version.id, null, 'URLConfirmModal', undefined, undefined, {
+					showProjectInfo: true,
+				})
+				.catch(handleError)
+		}
+	} else {
+		await contentInstall
+			.install(e.id, null, null, 'URLConfirmModal', undefined, undefined, { showProjectInfo: true })
+			.catch(handleError)
+	}
+}
+
+const appUpdateDownload = {
+	progress: appUpdateState.progress,
+	version: ref(),
+}
+let unlistenUpdateDownload
+
+const {
+	metered,
+	finishedDownloading,
+	downloading,
+	restarting,
+	availableUpdate,
+	updateSize,
+	updatesEnabled,
+} = appUpdateState
+let delayedUpdatePopupTimeout = null
+
+const updatePopupMessages = defineMessages({
+	updateAvailable: {
+		id: 'app.update-popup.title',
+		defaultMessage: 'Update available',
+	},
+	downloadComplete: {
+		id: 'app.update-popup.download-complete',
+		defaultMessage: 'Download complete',
+	},
+	meteredBody: {
+		id: 'app.update-popup.body.metered',
+		defaultMessage: `Blockium v{version} is available now! Since you're on a metered network, we didn't automatically download it.`,
+	},
+	downloadedBody: {
+		id: 'app.update-popup.body.download-complete',
+		defaultMessage: `Blockium v{version} has finished downloading. Reload to update now, or automatically when you close Blockium.`,
+	},
+	reload: {
+		id: 'app.update-popup.reload',
+		defaultMessage: 'Reload to update',
+	},
+	download: {
+		id: 'app.update-popup.download',
+		defaultMessage: 'Download ({size})',
+	},
+	changelog: {
+		id: 'app.update-popup.changelog',
+		defaultMessage: 'Changelog',
+	},
+})
+
+function clearDelayedUpdatePopup() {
+	if (delayedUpdatePopupTimeout !== null) {
+		clearTimeout(delayedUpdatePopupTimeout)
+		delayedUpdatePopupTimeout = null
+	}
+}
+
+function getCurrentUpdatePromptStage() {
+	return finishedDownloading.value ? 'downloaded' : 'available'
+}
+
+function scheduleDelayedUpdatePopup() {
+	clearDelayedUpdatePopup()
+
+	const version = availableUpdate.value?.version
+	if (!version) {
+		return
+	}
+
+	const nextPopupTime = getNextAppUpdatePopupTime(version, getCurrentUpdatePromptStage())
+	if (nextPopupTime === null) {
+		return
+	}
+
+	const delay = nextPopupTime - Date.now()
+	if (delay <= 0) {
+		showDelayedUpdatePopup()
+		return
+	}
+
+	delayedUpdatePopupTimeout = setTimeout(showDelayedUpdatePopup, Math.min(delay, 2_147_483_647))
+}
+
+function showDelayedUpdatePopup() {
+	const update = availableUpdate.value
+	if (!update) {
+		return
+	}
+
+	const stage = getCurrentUpdatePromptStage()
+	const nextPopupTime = getNextAppUpdatePopupTime(update.version, stage)
+	if (nextPopupTime === null) {
+		return
+	}
+
+	if (Date.now() < nextPopupTime) {
+		scheduleDelayedUpdatePopup()
+		return
+	}
+
+	if (metered.value && !finishedDownloading.value) {
+		addPopupNotification({
+			contentType: 'standard',
+			title: formatMessage(updatePopupMessages.updateAvailable),
+			text: formatMessage(updatePopupMessages.meteredBody, { version: update.version }),
+			type: 'info',
+			autoCloseMs: null,
+			buttons: [
+				{
+					label: formatMessage(updatePopupMessages.download, {
+						size: formatBytes(updateSize.value ?? 0),
+					}),
+					action: () => downloadAvailableAppUpdate(),
+					color: 'brand',
+				},
+				{
+					label: formatMessage(updatePopupMessages.changelog),
+					action: () => openAppUpdateChangelog(),
+					keepOpen: true,
+				},
+			],
+		})
+	} else if (finishedDownloading.value) {
+		addPopupNotification({
+			contentType: 'standard',
+			title: formatMessage(updatePopupMessages.downloadComplete),
+			text: formatMessage(updatePopupMessages.downloadedBody, {
+				version: update.version,
+			}),
+			type: 'success',
+			autoCloseMs: null,
+			buttons: [
+				{
+					label: formatMessage(updatePopupMessages.reload),
+					action: () => installAvailableAppUpdate(),
+					color: 'brand',
+				},
+				{
+					label: formatMessage(updatePopupMessages.changelog),
+					action: () => openAppUpdateChangelog(),
+					keepOpen: true,
+				},
+			],
+		})
+	} else {
+		scheduleDelayedUpdatePopup()
+		return
+	}
+
+	markAppUpdatePopupShown(update.version, stage)
+}
+
+async function checkUpdates() {
+	if (!(await areUpdatesEnabled())) {
+		console.log('Skipping update check as updates are disabled in this build or environment')
+		updatesEnabled.value = false
+		return
+	}
+
+	async function performCheck() {
+		const update = await invoke('plugin:updater|check')
+		if (!update) {
+			console.log('No update available')
+			return
+		}
+
+		const isExistingUpdate = update.version === availableUpdate.value?.version
+
+		if (isExistingUpdate) {
+			console.log('Update is already known')
+			scheduleDelayedUpdatePopup()
+			return
+		}
+
+		appUpdateDownload.progress.value = 0
+		finishedDownloading.value = false
+		downloading.value = false
+		updateSize.value = null
+		availableUpdate.value = update
+
+		console.log(`Update ${update.version} is available.`)
+
+		metered.value = await isNetworkMetered()
+		if (!metered.value) {
+			console.log('Starting download of update')
+			downloadUpdate(update)
+		} else {
+			console.log(`Metered connection detected, not auto-downloading update.`)
+			markAppUpdateActionable(update.version)
+			scheduleDelayedUpdatePopup()
+		}
+
+		getUpdateSize(update.rid).then((size) => (updateSize.value = size))
+	}
+
+	await performCheck()
+	setTimeout(
+		() => {
+			checkUpdates()
+		},
+		5 /* min */ * 60 /* sec */ * 1000 /* ms */,
+	)
+}
+
+async function downloadAvailableUpdate() {
+	return downloadUpdate(availableUpdate.value)
+}
+
+async function downloadUpdate(versionToDownload) {
+	if (!versionToDownload) {
+		handleError(formatMessage(messages.updateDownloadMissingVersion))
+		return
+	}
+
+	if (downloading.value || appUpdateDownload.progress.value !== 0) {
+		console.error(`Update ${versionToDownload.version} already downloading`)
+		return
+	}
+
+	console.log(`Downloading update ${versionToDownload.version}`)
+	downloading.value = true
+
+	try {
+		enqueueUpdateForInstallation(versionToDownload.rid)
+			.then(() => {
+				downloading.value = false
+				finishedDownloading.value = true
+				unlistenUpdateDownload?.()
+				unlistenUpdateDownload = null
+				console.log('Finished downloading!')
+				markAppUpdateActionable(versionToDownload.version, 'downloaded')
+				scheduleDelayedUpdatePopup()
+			})
+			.catch((e) => {
+				downloading.value = false
+				appUpdateDownload.progress.value = 0
+				handleError(e)
+			})
+		unlistenUpdateDownload = await subscribeToDownloadProgress(
+			appEvents,
+			appUpdateDownload,
+			versionToDownload.version,
+		)
+	} catch (e) {
+		downloading.value = false
+		appUpdateDownload.progress.value = 0
+		handleError(e)
+	}
+}
+
+async function installUpdate() {
+	restarting.value = true
+
+	try {
+		await setRestartAfterPendingUpdate(true)
+	} catch (e) {
+		restarting.value = false
+		handleError(e)
+		return
+	}
+	setTimeout(async () => {
+		await handleClose()
+	}, 250)
+}
+
+setAppUpdateActions({
+	download: downloadAvailableUpdate,
+	install: installUpdate,
+	changelog: () => openUrl('https://blockium.com.tr/'),
+})
+
+async function openModrinthProjectLinkInApp(parsed) {
+	const { slug, pathSuffix, url } = parsed
+	const loadToken = loading.begin()
+	try {
+		const { id } = await tauriApiClient.labrinth.projects_v2.check(slug)
+		const query = mergeUrlQuery(route.query, url)
+		await router.push({
+			path: `/project/${id}${pathSuffix}`,
+			query,
+			hash: url.hash || undefined,
+		})
+	} catch (err) {
+		if (err instanceof ModrinthApiError && err.statusCode === 404) {
+			openUrl(url.href)
+		} else {
+			handleError(err)
+		}
+	} finally {
+		loading.end(loadToken)
+	}
+}
+
+function handleClick(e) {
+	let target = e.target
+	while (target != null) {
+		if (target.matches('a')) {
+			if (
+				target.href &&
+				['http://', 'https://', 'mailto:', 'tel:'].some((v) => target.href.startsWith(v)) &&
+				!target.classList.contains('router-link-active') &&
+				!target.href.startsWith('http://localhost') &&
+				!target.href.startsWith('https://tauri.localhost') &&
+				!target.href.startsWith('http://tauri.localhost')
+			) {
+				const userPath = parse_modrinth_user_link(target.href)
+				const parsed = parseModrinthLink(target.href)
+				if (userPath) {
+					void router.push(userPath)
+				} else if (target.target !== '_blank' && parsed) {
+					void openModrinthProjectLinkInApp(parsed)
+				} else {
+					openUrl(target.href)
+				}
+			}
+			e.preventDefault()
+			break
+		}
+		target = target.parentElement
+	}
+}
+
+function handleAuxClick(e) {
+	// disables middle click -> new tab
+	if (e.button === 1) {
+		e.preventDefault()
+		// instead do a left click
+		const event = new MouseEvent('click', {
+			view: window,
+			bubbles: true,
+			cancelable: true,
+		})
+		e.target.dispatchEvent(event)
+	}
+}
+
+function handleContextMenu(event) {
+	const target = event.target
+	if (target instanceof Element) {
+		if (target.closest('img, textarea, [contenteditable="true"]')) return
+		const input = target.closest('input')
+		if (
+			input &&
+			!['button', 'checkbox', 'radio', 'submit', 'reset', 'file', 'range'].includes(input.type)
+		) {
+			return
+		}
+	}
+
+	const selection = window.getSelection()
+	if (
+		target instanceof Node &&
+		selection &&
+		!selection.isCollapsed &&
+		selection.containsNode(target, true)
+	) {
+		return
+	}
+
+	event.preventDefault()
+}
+
+provideAppUpdateDownloadProgress(appUpdateDownload)
+</script>
+
+<template>
+	<TooltipDirective />
+	<SplashScreen v-if="!stateFailed" data-tauri-drag-region />
+	<div id="teleports"></div>
+	<AccountSwitchOverlay :show="isSwitchingAccount" />
+	<BlockiumAccountGate v-if="showAccountGate" @authenticated="onAccountGateAuthenticated" />
+	<BlockiumAccountInfoModal
+		v-if="accountInfoOpen && blockiumAccount"
+		:account="blockiumAccount"
+		@close="accountInfoOpen = false"
+		@sign-out="signOutBlockium"
+	/>
+	<div
+		v-if="stateInitialized"
+		class="app-grid-layout relative"
+		:class="{ 'disable-advanced-rendering': !appTheme.advancedRendering }"
+	>
+		<Transition name="fade">
+			<div
+				v-if="restarting"
+				data-tauri-drag-region
+				class="inset-0 fixed bg-black/80 backdrop-blur z-[200] flex items-center justify-center"
+			>
+				<span
+					data-tauri-drag-region
+					class="flex items-center gap-4 text-contrast font-semibold text-xl select-none cursor-default"
+				>
+					<RefreshCwIcon data-tauri-drag-region class="animate-spin w-6 h-6" />
+					{{ formatMessage(messages.restarting) }}
+				</span>
+			</div>
+		</Transition>
+		<AppSettingsModal ref="appSettingsModal" />
+		<Suspense>
+			<ModrinthAccountRequiredModal ref="modrinthLoginModal" :request-auth="requestModrinthAuth" />
+		</Suspense>
+		<CreationFlowModal
+			ref="installationModal"
+			type="instance"
+			show-snapshot-toggle
+			:available-loaders="['vanilla', 'fabric', 'forge', 'neoforge']"
+			:fetch-existing-instance-names="fetchExistingInstanceNames"
+			:search-projects="searchProjects"
+			:prepare-project-install="prepareCreationProjectInstall"
+			:create-project-install="handleCreateAndInstall"
+			:get-loader-manifest="getLoaderManifest"
+			:randomize-instance-icon="randomizeCreationIcon"
+			:customize-instance-icon="customizeCreationIcon"
+			@create="handleCreate"
+			@browse-modpacks="handleBrowseModpacks"
+		/>
+		<ServerOnboardingModal
+			browse-path="/browse/modpack"
+			:get-loader-manifest="getLoaderManifest"
+			:navigate="(to) => router.push(to)"
+			:page-ready="onboardingPageReady"
+		/>
+		<IconEditorModal
+			ref="creationIconEditorModal"
+			:config="creationGeneratedIcon?.config"
+			@saved="onCreationIconSaved"
+		/>
+		<UnknownPackWarningModal ref="unknownPackWarningModal" />
+		<InstanceActionModals ref="instanceActionModals" />
+		<SharedInstanceModals ref="sharedInstanceModals" />
+		<AppTitleBar
+			:can-navigate-back="canNavigateBack"
+			:can-navigate-forward="canNavigateForward"
+			:show-sidebar-toggle="!forceSidebar && appSettings.toggleSidebar"
+			:sidebar-toggled="sidebarToggled"
+			:show-skin-selector="appSettings.showSkinSelectorInSidebar"
+			:show-screenshots="!!globalSyncedOptionsQuery.data.value?.screenshots"
+			:account-label="profileButtonTooltip"
+			:account-state="accountState"
+			:account="blockiumAccount"
+			:offline="offline"
+			@toggle-sidebar="sidebarToggled = !sidebarToggled"
+			@open-settings="settingsActions.openSettings"
+			@open-account="openAccountMenu"
+			@open-account-info="accountInfoOpen = true"
+			@open-site="openBlockiumSite"
+			@create-instance="installationModal?.show()"
+		/>
+	</div>
+	<div
+		v-if="stateInitialized"
+		class="app-contents"
+		:class="{
+			'sidebar-enabled': sidebarVisible,
+			'disable-advanced-rendering': !appTheme.advancedRendering,
+		}"
+	>
+		<div class="app-viewport flex-grow router-view">
+			<div
+				class="loading-indicator-container h-8 fixed z-50 pointer-events-none"
+				:style="{
+					top: 'calc(var(--top-bar-height))',
+					left: '0px',
+					width: 'calc(100% - var(--right-bar-width))',
+				}"
+			>
+				<LoadingBar position="absolute" />
+			</div>
+			<div
+				v-if="appSettings.featureFlags.page_path"
+				class="absolute bottom-0 left-0 m-2 bg-tooltip-bg text-tooltip-text font-semibold rounded-full px-2 py-1 text-xs z-50"
+			>
+				{{ route.fullPath }}
+			</div>
+			<div
+				id="background-teleport-target"
+				class="absolute h-full -z-10 overflow-hidden"
+				:style="{
+					width: 'calc(100% - var(--right-bar-width))',
+				}"
+			></div>
+			<Admonition
+				v-if="authUnreachable"
+				type="warning"
+				:header="formatMessage(messages.authUnreachableHeader)"
+				class="m-6 mb-0"
+			>
+				{{ formatMessage(messages.authUnreachableBody) }}
+			</Admonition>
+			<RouterView v-slot="{ Component }">
+				<template v-if="Component">
+					<Suspense @pending="onSuspensePending" @resolve="onSuspenseResolve">
+						<component :is="Component"></component>
+					</Suspense>
+				</template>
+			</RouterView>
+		</div>
+		<AppSidebar
+			ref="sidebar"
+			:visible="sidebarVisible"
+			:request-sign-in="() => openAccountMenu()"
+			@create-instance="installationModal?.show()"
+		/>
+	</div>
+	<I18nDebugPanel />
+	<NotificationPanel :has-sidebar="sidebarVisible" />
+	<PopupNotificationPanel :has-sidebar="sidebarVisible" />
+	<ErrorModal ref="errorModal" />
+	<MinecraftAuthErrorModal ref="minecraftAuthErrorModal" />
+	<MinecraftRequiredModal ref="minecraftRequiredModal" />
+	<ContentInstallModal
+		ref="modInstallModal"
+		:instances="contentInstallInstances"
+		:compatible-loaders="contentInstallLoaders"
+		:game-versions="contentInstallGameVersions"
+		:loading="contentInstallLoading"
+		:default-tab="contentInstallDefaultTab"
+		:preferred-loader="contentInstallPreferredLoader"
+		:preferred-game-version="contentInstallPreferredGameVersion"
+		:release-game-versions="contentInstallReleaseGameVersions"
+		:project-info="contentInstallProjectInfo"
+		:randomize-icon="randomizeCreationIcon"
+		:customize-icon="customizeContentInstallIcon"
+		@install="handleInstallToInstance"
+		@create-and-install="handleCreateAndInstall"
+		@navigate="handleContentInstallNavigate"
+		@cancel="handleContentInstallCancel"
+	/>
+	<ModpackAlreadyInstalledModal
+		ref="modpackAlreadyInstalledModal"
+		@create-anyway="handleModpackDuplicateCreateAnyway"
+		@go-to-instance="handleModpackDuplicateGoToInstance"
+	/>
+	<AddServerToInstanceModal ref="addServerToInstanceModal" />
+	<ContentUpdaterModal
+		ref="incompatibilityWarningModal"
+		mode="incompatibility-warning"
+		:versions="contentInstallIncompatibilityWarningVersions"
+		:current-game-version="contentInstallIncompatibilityWarningCurrentGameVersion"
+		:current-loader="contentInstallIncompatibilityWarningCurrentLoader"
+		current-version-id=""
+		:is-app="true"
+		:project-type="contentInstallIncompatibilityWarningProjectType"
+		:project-icon-url="contentInstallIncompatibilityWarningProjectIconUrl"
+		:project-name="contentInstallIncompatibilityWarningProjectName"
+		:warning="contentInstallIncompatibilityWarningMessage"
+		:action-loading="contentInstallIncompatibilityWarningInstalling"
+		@update="handleContentInstallIncompatibilityWarningInstall"
+		@cancel="handleContentInstallIncompatibilityWarningCancel"
+	/>
+	<ModpackAlreadyInstalledModal
+		ref="contentInstallModpackAlreadyInstalledModal"
+		@create-anyway="handleContentInstallModpackDuplicateCreateAnyway"
+		@go-to-instance="handleContentInstallModpackDuplicateGoToInstance"
+	/>
+	<SharedInstanceInviteHandler ref="sharedInstanceInviteHandler" />
+	<SharedInstanceLockNotice ref="sharedInstanceLockNotice" />
+	<InstallToPlayModal ref="installToPlayModal" :show-external-warnings="false" />
+	<UpdateToPlayModal ref="updateToPlayModal" :show-external-warnings="false" />
+</template>
+
+<style lang="scss" scoped>
+.app-grid-layout,
+.app-contents {
+	--top-bar-height: 3.25rem;
+	--left-bar-width: 0rem;
+	--right-bar-width: 300px;
+}
+
+.app-grid-layout {
+	display: grid;
+	grid-template: 'status' 'nav';
+	grid-template-columns: 1fr;
+	grid-template-rows: auto minmax(0, 1fr);
+	position: relative;
+	//z-index: 0;
+	background-color: var(--color-raised-bg);
+	height: 100vh;
+}
+
+[data-tauri-drag-region-exclude] {
+	-webkit-app-region: no-drag;
+}
+
+.app-contents {
+	position: absolute;
+	z-index: 1;
+	left: var(--left-bar-width);
+	top: var(--top-bar-height);
+	right: 0;
+	bottom: 0;
+	height: calc(100vh - var(--top-bar-height));
+	background-color: var(--color-bg);
+
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 0px;
+	// transition: grid-template-columns 0.4s ease-in-out;
+
+	&.sidebar-enabled {
+		grid-template-columns: minmax(0, 1fr) 300px;
+	}
+}
+
+.loading-indicator-container {
+	overflow: hidden;
+}
+
+.disable-advanced-rendering {
+	&.app-contents::before {
+		box-shadow: none;
+	}
+
+	*,
+	:deep(*) {
+		box-shadow: none !important;
+		--tw-drop-shadow:;
+	}
+}
+
+.app-viewport {
+	flex-grow: 1;
+	height: 100%;
+	min-width: 0;
+	overflow: auto;
+	overflow-x: hidden;
+	scrollbar-gutter: stable;
+}
+
+.app-contents::before {
+	z-index: 30;
+	content: '';
+	position: fixed;
+	left: 0;
+	top: var(--top-bar-height);
+	right: 0;
+	bottom: 0;
+	border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+	box-shadow: 1px 1px 15px rgba(0, 0, 0, 0.1) inset;
+	border-color: var(--surface-5);
+	border-width: 1px;
+	border-style: solid;
+	pointer-events: none;
+}
+
+.nav-button-animated-enter-active {
+	transition: all 0.5s cubic-bezier(0.15, 1.4, 0.64, 0.96);
+}
+
+.nav-button-animated-leave-active {
+	transition: all 0.25s ease;
+}
+
+.nav-button-animated-enter-active {
+	position: relative;
+}
+
+.nav-button-animated-enter-active::before {
+	content: '';
+	inset: 0;
+	border-radius: 100vw;
+	background-color: var(--color-brand-highlight);
+	position: absolute;
+	animation: pop 0.5s ease-in forwards;
+	opacity: 0;
+}
+
+@keyframes pop {
+	0% {
+		scale: 0.5;
+	}
+	50% {
+		opacity: 0.5;
+	}
+	100% {
+		scale: 1.5;
+	}
+}
+
+.nav-button-animated-enter-from {
+	scale: 0.5;
+	translate: -2rem 0;
+	opacity: 0;
+}
+
+.nav-button-animated-leave-to {
+	scale: 0.75;
+	opacity: 0;
+}
+
+.fade-enter-active {
+	transition: 0.25s ease-in-out;
+}
+
+.fade-enter-from {
+	opacity: 0;
+}
+</style>
+<style>
+.os-theme-dark,
+.os-theme-light {
+	--os-handle-bg: var(--color-scrollbar) !important;
+	--os-handle-bg-hover: var(--color-scrollbar) !important;
+	--os-handle-bg-active: var(--color-scrollbar) !important;
+}
+
+.windows {
+	.fake-appbar {
+		height: 2.5rem !important;
+	}
+
+	.info-card {
+		right: 22rem;
+	}
+
+	.profile-card {
+		right: 8rem;
+	}
+}
+</style>
