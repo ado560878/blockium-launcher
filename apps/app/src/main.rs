@@ -192,6 +192,9 @@ fn main() {
 
     theseus::install_crypto_provider();
 
+    // Clean up leftovers of an earlier in-place launcher update (`<exe>.old`, `<exe>.update`).
+    api::blockium_update::cleanup_stale_files();
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -417,6 +420,9 @@ fn main() {
             show_window,
             restart_app,
             api::minecraft_looks::save_minecraft_look,
+            api::blockium_update::blockium_update_check,
+            api::blockium_update::blockium_update_download,
+            api::blockium_update::blockium_update_apply,
         ]);
 
     tracing::info!("Initializing app...");

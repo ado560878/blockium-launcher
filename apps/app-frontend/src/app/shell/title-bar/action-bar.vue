@@ -1,6 +1,7 @@
 <template>
 	<div class="flex gap-2 items-center">
 		<DownloadManager />
+		<BlockiumUpdateButton />
 		<div v-if="downloadState.total > 0 || hasActiveLoadingBars" class="relative">
 			<IconButton
 				v-tooltip="downloadToggleLabel"
@@ -147,6 +148,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import AppUpdateButton from '@/components/ui/app-update-button/index.vue'
+import BlockiumUpdateButton from '@/components/ui/blockium-update-button/index.vue'
 import DownloadManager from '@/components/ui/download-manager/index.vue'
 import { useAppEvent } from '@/composables/use-app-event'
 import { get_many as getInstances } from '@/helpers/instance'
