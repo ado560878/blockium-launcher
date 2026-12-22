@@ -1,7 +1,7 @@
 <template>
 	<div class="flex gap-2 items-center">
-		<DownloadManager />
 		<BlockiumUpdateButton />
+		<DownloadManager />
 		<div v-if="downloadState.total > 0 || hasActiveLoadingBars" class="relative">
 			<IconButton
 				v-tooltip="downloadToggleLabel"

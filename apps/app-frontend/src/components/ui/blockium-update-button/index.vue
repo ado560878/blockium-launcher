@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CircleAlertIcon, DownloadIcon, RefreshCwIcon } from '@modrinth/assets'
+import { ArrowUpFromLineIcon, CircleAlertIcon, RefreshCwIcon } from '@modrinth/assets'
 import { injectPopupNotificationManager } from '@modrinth/ui'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -24,7 +24,8 @@ interface BlockiumUpdateCheck {
 type UpdateButtonState = 'idle' | 'available' | 'downloading' | 'applying' | 'error'
 
 const CHECK_INTERVAL_MS = 15 * 60 * 1000
-const RING_RADIUS = 14.5
+// İndirme halkası: 28x28 görünüm kutusu, merkez 14, yarıçap 12.
+const RING_RADIUS = 12
 const RING_LENGTH = 2 * Math.PI * RING_RADIUS
 
 const popupNotificationManager = injectPopupNotificationManager()
@@ -48,8 +49,8 @@ const tooltipText = computed(() => {
 			return `Güncelleme başarısız: ${errorText.value || 'Bilinmeyen hata'} (tekrar denemek için tıkla)`
 		default:
 			return update.value?.version
-				? `Yeni sürüm hazır: v${update.value.version} - indir ve yeniden başlat`
-				: 'Yeni launcher sürümünü indir'
+				? `Yeni sürüm hazır: v${update.value.version} - yükseltmek için tıkla`
+				: 'Yeni launcher sürümünü yükle'
 	}
 })
 
@@ -153,26 +154,28 @@ onBeforeUnmount(() => {
 		v-if="state !== 'idle'"
 		v-tooltip="tooltipText"
 		type="button"
-		class="blockium-update-btn bk-lift relative grid size-[34px] shrink-0 place-items-center rounded-full border border-solid p-0 focus-visible:outline-none"
+		class="blockium-update-btn relative grid size-7 shrink-0 place-items-center rounded-full border border-solid p-0 focus-visible:outline-none"
 		:class="{
+			'blockium-update-btn-downloading': state === 'downloading',
 			'blockium-update-btn-error': state === 'error',
 			'cursor-default': busy,
 		}"
 		:aria-label="tooltipText"
 		:aria-disabled="busy"
 		:aria-busy="busy"
+		:data-state="state"
 		@click="handleClick"
 	>
 		<svg
 			v-if="state === 'downloading'"
 			class="pointer-events-none absolute inset-0 size-full -rotate-90"
-			viewBox="0 0 34 34"
+			viewBox="0 0 28 28"
 			aria-hidden="true"
 		>
-			<circle cx="17" cy="17" :r="RING_RADIUS" fill="none" stroke="rgba(255,255,255,0.16)" stroke-width="2" />
+			<circle cx="14" cy="14" :r="RING_RADIUS" fill="none" stroke="rgba(34,197,94,0.22)" stroke-width="2" />
 			<circle
-				cx="17"
-				cy="17"
+				cx="14"
+				cy="14"
 				:r="RING_RADIUS"
 				fill="none"
 				stroke="currentColor"
@@ -182,16 +185,16 @@ onBeforeUnmount(() => {
 				:stroke-dashoffset="ringOffset"
 			/>
 		</svg>
-		<RefreshCwIcon v-if="state === 'applying'" class="size-4 animate-spin" aria-hidden="true" />
-		<CircleAlertIcon v-else-if="state === 'error'" class="size-4" aria-hidden="true" />
-		<DownloadIcon v-else class="size-4" aria-hidden="true" />
+		<RefreshCwIcon v-else-if="state === 'applying'" class="size-3.5 animate-spin" aria-hidden="true" />
+		<CircleAlertIcon v-else-if="state === 'error'" class="size-3.5" aria-hidden="true" />
+		<ArrowUpFromLineIcon v-else class="size-3.5" aria-hidden="true" />
 	</button>
 </template>
 
 <style scoped>
 .blockium-update-btn {
 	border-color: #22c55e;
-	background-color: rgba(34, 197, 94, 0.14);
+	background-color: rgba(34, 197, 94, 0.12);
 	color: #22c55e;
 	cursor: pointer;
 }
@@ -199,20 +202,27 @@ onBeforeUnmount(() => {
 .blockium-update-btn:hover,
 .blockium-update-btn:focus-visible {
 	border-color: #4ade80;
-	background-color: rgba(34, 197, 94, 0.28);
+	background-color: rgba(34, 197, 94, 0.24);
 	color: #4ade80;
+}
+
+.blockium-update-btn-downloading {
+	border-color: transparent;
+	background-color: rgba(34, 197, 94, 0.08);
+	color: #4ade80;
+	cursor: default;
 }
 
 .blockium-update-btn-error {
 	border-color: #f87171;
-	background-color: rgba(248, 113, 113, 0.14);
+	background-color: rgba(248, 113, 113, 0.12);
 	color: #fca5a5;
 }
 
 .blockium-update-btn-error:hover,
 .blockium-update-btn-error:focus-visible {
 	border-color: #fca5a5;
-	background-color: rgba(248, 113, 113, 0.28);
+	background-color: rgba(248, 113, 113, 0.26);
 	color: #fecaca;
 }
 </style>
