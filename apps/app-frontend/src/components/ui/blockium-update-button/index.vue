@@ -23,7 +23,9 @@ interface BlockiumUpdateCheck {
 
 type UpdateButtonState = 'idle' | 'available' | 'downloading' | 'applying' | 'error'
 
-const CHECK_INTERVAL_MS = 15 * 60 * 1000
+// Yönetim panelinden yeni sürüm yayınlandığında düğme en geç 1 dakikada görünür.
+const CHECK_INTERVAL_MS = 60 * 1000
+const CHECK_THROTTLE_MS = 5000
 // İndirme halkası: 28x28 görünüm kutusu, merkez 14, yarıçap 12.
 const RING_RADIUS = 12
 const RING_LENGTH = 2 * Math.PI * RING_RADIUS
@@ -65,9 +67,11 @@ function errorMessage(error: unknown): string {
 
 let disposed = false
 let checkTimer: ReturnType<typeof setInterval> | undefined
+let lastCheckAt = 0
 
 async function checkForUpdate() {
 	if (busy.value) return
+	lastCheckAt = Date.now()
 	try {
 		const result = await invoke<BlockiumUpdateCheck>('blockium_update_check')
 		if (disposed) return
@@ -138,14 +142,26 @@ function handleClick() {
 	void startUpdate()
 }
 
+// Pencere öne gelince (ya da sekme görünür olunca) en son denetimden 5 sn geçtiyse hemen denetle:
+// panelden yeni sürüm yayınlandıktan sonra kullanıcı launcher'a dönünce düğme beklemeden görünür.
+function checkOnFocus() {
+	if (document.visibilityState === 'hidden') return
+	if (Date.now() - lastCheckAt < CHECK_THROTTLE_MS) return
+	void checkForUpdate()
+}
+
 onMounted(() => {
 	void checkForUpdate()
 	checkTimer = setInterval(() => void checkForUpdate(), CHECK_INTERVAL_MS)
+	window.addEventListener('focus', checkOnFocus)
+	document.addEventListener('visibilitychange', checkOnFocus)
 })
 
 onBeforeUnmount(() => {
 	disposed = true
 	if (checkTimer) clearInterval(checkTimer)
+	window.removeEventListener('focus', checkOnFocus)
+	document.removeEventListener('visibilitychange', checkOnFocus)
 })
 </script>
 
